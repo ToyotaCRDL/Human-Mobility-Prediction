@@ -10,6 +10,12 @@ The following sections describe how to download the dataset, preprocess the data
 * Main packages: `torch`, `numpy`, `pandas`, `scipy`, `pytz`, `pyyaml`
 * A CUDA-enabled GPU is recommended for training and evaluation
 
+Install the required Python packages using:
+
+```bash
+pip install -r requirements.txt
+```
+
 ## 1. Download Massive-STEPS
 
 Download the Massive-STEPS dataset from Hugging Face using the following commands:
