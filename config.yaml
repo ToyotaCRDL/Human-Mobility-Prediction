@@ -1,0 +1,43 @@
+# Use this default configuration for cache building, training, and testing.
+# data.use_test_sthgcn_filter controls test evaluation only; build_cache.py always generates the full test cache.
+paths:
+  traj_root: ./traj_dataset/massive_steps/
+  poi_dir:   ./location_feature
+  work_dir:  ./train_test
+  model_predict: model_predict_top1_-1.pt
+  cache_dir: ./cache
+
+data:
+  cities: ["beijing","shanghai","sydney","melbourne","palembang","tokyo","bandung","moscow","tangerang","kuwait_city","new_york","sao_paulo"]   # multiple cities allowed
+  #cities: ["istanbul","petaling_jaya","jakarta"]
+  T: 256
+  split_train: "train"
+  split_val: "val"
+  split_test: "test"
+  use_test_sthgcn_filter: 1
+
+model:
+  # Toggle optional branches without changing the shared tensor interfaces.
+  d_model: 128
+  nhead: 4
+  nlayers: 2
+  dropout: 0.2
+  use_poi_hist_id: 1
+  use_neighbor: 0
+  use_timepred: 1
+  use_catpred: 1
+  use_revisit_aux: 0
+  use_relative_pos_from_last_poi: 1
+  #poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000","time_hist"]
+  poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000"]
+  # poi_feat_opt: ["poi_gid", "cat_id", "pos_enu", "cat_area_poi_r300", "cat_area_poi_r1000", "time_hist"]
+
+train:
+  # early_stopping_patience defaults to 10 when omitted.
+  epochs: 3000
+  lr: 0.00005
+  weight_decay: 0.0
+  device: "cuda:0"
+  seed: 42
+  batch_size: 32
+

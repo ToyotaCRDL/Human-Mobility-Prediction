@@ -1,0 +1,41 @@
+paths:
+  traj_root: ./traj_dataset/massive_steps/
+  poi_dir:   ./location_feature
+  work_dir:  ./test_zeroshot/
+  model_predict: model_predict_top1_-1.pt
+  cache_dir: ./cache
+  model_work_dir: ./test_zeroshot/
+
+data:
+  cities: ["istanbul","jakarta","petaling_jaya"]
+  T: 256
+  split_train: "train"
+  split_val: "val"
+  split_test: "test"
+  use_test_sthgcn_filter: 0
+
+model:
+  d_model: 128
+  nhead: 4
+  nlayers: 2
+  dropout: 0.2
+  use_poi_hist_id: 1
+  use_neighbor: 0
+  use_timepred: 1
+  use_catpred: 1
+  use_revisit_aux: 0
+  use_relative_pos_from_last_poi: 1
+  poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000"]
+
+train:
+  epochs: 3000
+  lr: 0.00005
+  weight_decay: 0.0
+  device: "cuda:0"
+  seed: 42
+  batch_size: 32
+
+zeroshot:
+  num_recent: 3
+  recent_r: 2000.0
+  max_recent_candidates: 600
