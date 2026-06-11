@@ -203,6 +203,18 @@ class PredictModel(nn.Module):
             ID_sizes=ID_sizes,
             d_out=self.d_out_poi_feat,
         )
+        self.poihistid_feat_encoder_past = nn.Sequential(
+            nn.Linear(d_user_poi, self.d_out_poi_feat),
+            nn.ReLU(),
+            nn.Linear(self.d_out_poi_feat, self.d_out_poi_feat_histid),
+            nn.ReLU(),
+        )
+        self.poihistid_feat_encoder_cur = nn.Sequential(
+            nn.Linear(d_user_poi, self.d_out_poi_feat),
+            nn.ReLU(),
+            nn.Linear(self.d_out_poi_feat, self.d_out_poi_feat_histid),
+            nn.ReLU(),
+        )
 
         d_poi_base = self.d_out_poi_feat * len(poi_feat_dims)
         d_seq_aux = 0
@@ -234,6 +246,16 @@ class PredictModel(nn.Module):
         )
 
         self.fusion_mlp = nn.Sequential(
+            nn.Linear(d_model * 2, d_model * 2),
+            nn.GELU(),
+            nn.Dropout(dropout),
+        )
+        self.fusion_mlp_neighbor = nn.Sequential(
+            nn.Linear(d_model * 2, d_model * 2),
+            nn.GELU(),
+            nn.Dropout(dropout),
+        )
+        self.user_proj = nn.Sequential(
             nn.Linear(d_model * 2, d_model * 2),
             nn.GELU(),
             nn.Dropout(dropout),
@@ -272,7 +294,8 @@ class PredictModel(nn.Module):
             d_candidate_in += 2 * self.d_out_poi_feat_histid
         if self.flag_neighbor:
             d_candidate_in += 3
-        self.cand_proj = CandidateEncoder(
+        self.cand_proj = nn.Linear(d_candidate_in, d_user_final)
+        self.cand_proj2 = CandidateEncoder(
             d_input=d_candidate_in,
             d_hidden=d_user_final,
             d_output=d_user_final,
@@ -325,6 +348,25 @@ class PredictModel(nn.Module):
         out = raw_feat.clone()
         out[..., self.coord_start:self.coord_end] = out[..., self.coord_start:self.coord_end] - anchor_xy.unsqueeze(1)
         return out
+
+    def _encode_aux_feature(self, feature: torch.Tensor, encoder: torch.nn.Module) -> torch.Tensor:
+        orig_shape = feature.shape
+        if feature.shape[-1] == 1:
+            first_linear = None
+            for layer in encoder:
+                if isinstance(layer, torch.nn.Linear):
+                    first_linear = layer
+                    break
+            if first_linear is None:
+                raise ValueError("poihistid encoder is missing its first Linear layer")
+            in_features = int(first_linear.in_features)
+            feature = feature.long().reshape(-1)
+            feature = feature.clamp(min=0, max=in_features - 1)
+            feature = torch.nn.functional.one_hot(feature, num_classes=in_features).float()
+        else:
+            feature = feature.float().reshape(-1, orig_shape[-1])
+        encoded = encoder(feature)
+        return encoded.reshape(*orig_shape[:-1], encoded.shape[-1])
 
     def forward(
         self,
@@ -433,7 +475,7 @@ class PredictModel(nn.Module):
             cand_emb = torch.cat([cand_emb, feat_poihistid_cand_past, feat_poihistid_cand_cur], dim=2)
         if self.flag_neighbor:
             cand_emb = torch.cat([cand_emb, feat_neighbor_cand], dim=2)
-        cand_repr = self.cand_proj(cand_emb)
+        cand_repr = self.cand_proj2(cand_emb)
 
         h_exp = h_user_final.unsqueeze(1).expand(-1, candidate_len, -1)
         h_common = h_exp[..., :self.d_common]

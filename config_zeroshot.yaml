@@ -36,6 +36,4 @@ train:
   batch_size: 32
 
 zeroshot:
-  num_recent: 3
-  recent_r: 2000.0
-  max_recent_candidates: 600
+  candidate_policy: "history_plus_geo"

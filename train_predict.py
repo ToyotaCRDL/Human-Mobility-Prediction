@@ -553,20 +553,20 @@ def main():
             city_top5=city_top5_immediate,
         )
 
-        # Track global best checkpoints with the weighted average of each city's best metric.
-        total_city_weight = sum(city_val_count_ref.values())
-        weighted_city_best_top1 = sum(city_best_top1[city] * city_val_count_ref[city] for city in cities) / max(1, total_city_weight)
-        weighted_city_best_top5 = sum(city_best_top5[city] * city_val_count_ref[city] for city in cities) / max(1, total_city_weight)
+        # Update shared checkpoints using one epoch-end validation pass over the full city set.
+        shared_val_result = run_validation(cities)
+        shared_val_top1 = shared_val_result['val_top1']
+        shared_val_top5 = shared_val_result['val_top5']
 
-        if weighted_city_best_top1 > best_top1:
-            best_top1 = weighted_city_best_top1
+        if shared_val_top1 > best_top1:
+            best_top1 = shared_val_top1
             delete_model_files(models_dir, 'model_predict_top1_*.pt')
             save_path_top1 = models_dir / f'model_predict_top1_{epoch}.pt'
             torch.save(model.state_dict(), save_path_top1)
             print(f'  -> best top1 updated: {best_top1:.4f}, saved to {save_path_top1.name}')
 
-        if weighted_city_best_top5 > best_top5:
-            best_top5 = weighted_city_best_top5
+        if shared_val_top5 > best_top5:
+            best_top5 = shared_val_top5
             delete_model_files(models_dir, 'model_predict_top5_*.pt')
             save_path_top5 = models_dir / f'model_predict_top5_{epoch}.pt'
             torch.save(model.state_dict(), save_path_top5)

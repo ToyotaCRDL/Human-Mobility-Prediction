@@ -23,13 +23,13 @@ model:
   nlayers: 2
   dropout: 0.2
   use_poi_hist_id: 1
-  use_neighbor: 0
+  use_neighbor: 1
   use_timepred: 1
   use_catpred: 1
   use_revisit_aux: 0
   use_relative_pos_from_last_poi: 1
-  #poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000","time_hist"]
-  poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000"]
+  poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000","time_hist"]
+  #poi_feat_opt: ["cat_id","pos_enu","cat_area_poi_r300","cat_area_poi_r1000"]
   # poi_feat_opt: ["poi_gid", "cat_id", "pos_enu", "cat_area_poi_r300", "cat_area_poi_r1000", "time_hist"]
 
 train:

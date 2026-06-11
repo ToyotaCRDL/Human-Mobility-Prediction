@@ -9,10 +9,11 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from dataloader import CitySplitDataset, get_candidate_nrst_cache_path
+from dataloader import CitySplitDataset
 from model_predict import PredictModel
 from utility import (
     build_candidates_from_history,
+    build_candidates_from_nearest,
     build_poi_neighbor_table_grid,
     build_poihistid_features_init,
     build_targets_from_groups,
@@ -174,73 +175,17 @@ def resolve_global_checkpoint_path(model_work_dir: str, config_model_name: str) 
     )
 
 
-def load_candidate_nrst_cache(
-    cache_root: str,
-    city: str,
-    split: str,
-    expected_batch: int,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    cache_path = get_candidate_nrst_cache_path(cache_root, city, split)
-    if not cache_path.exists():
-        raise FileNotFoundError(f"candidate_nrst cache not found: {cache_path}. Run build_cache.py first.")
-
-    obj = torch.load(cache_path, map_location="cpu")
-    if not isinstance(obj, dict) or "meta" not in obj or not isinstance(obj["meta"], dict):
-        raise RuntimeError(
-            f"candidate_nrst cache has unsupported format for {cache_path}. "
-            "Run build_cache.py to regenerate this cache."
-        )
-
-    meta = obj["meta"]
-    mismatches = []
-    for key, expected_value in {
-        "city": city,
-        "split": split,
-        "B": int(expected_batch),
-    }.items():
-        actual_value = meta.get(key, "<missing>")
-        if actual_value != expected_value:
-            mismatches.append(f"{key}: expected {expected_value}, found {actual_value}")
-
-    if "candidate_ids" not in obj or "candidate_mask" not in obj:
-        mismatches.append("payload: missing candidate_ids/candidate_mask")
-    else:
-        candidate_ids = obj["candidate_ids"]
-        candidate_mask = obj["candidate_mask"]
-        if candidate_ids.ndim != 2:
-            mismatches.append(f"candidate_ids.ndim: expected 2, found {candidate_ids.ndim}")
-        if tuple(candidate_mask.shape) != tuple(candidate_ids.shape):
-            mismatches.append(
-                f"candidate_mask.shape: expected {tuple(candidate_ids.shape)}, found {tuple(candidate_mask.shape)}"
-            )
-        if int(candidate_ids.shape[0]) != int(expected_batch):
-            mismatches.append(
-                f"candidate_ids.shape[0]: expected {expected_batch}, found {int(candidate_ids.shape[0])}"
-            )
-
-    if mismatches:
-        detail = "; ".join(mismatches)
-        raise RuntimeError(
-            f"candidate_nrst cache mismatch for {cache_path}: {detail}. "
-            "Run build_cache.py to regenerate this cache."
-        )
-
-    return obj["candidate_ids"].long(), obj["candidate_mask"].bool()
-
-
 def build_candidates_from_recent_nearest(
     seq_pid_local: List[torch.Tensor],
     seq_mask: List[torch.Tensor],
-    candidate_ids_nrst_base: torch.Tensor,
-    candidate_mask_nrst_base: torch.Tensor,
     poi_pos_city: torch.Tensor,
     r: float = 2000.0,
     max_candidates: int = 600,
     num_recent: int = 3,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    candidate_nrst_test_<city>.pt を最新 anchor の近傍候補として再利用しつつ、
-    2個目以降の recent anchor だけ近傍表から補強する。
+    Match MOXEL_20260521 history_plus_geo: gather nearest candidates from the
+    latest num_recent anchors in recency order and deduplicate them.
     """
     if r <= 0:
         raise ValueError(f"r must be positive, got {r}")
@@ -250,44 +195,33 @@ def build_candidates_from_recent_nearest(
         raise ValueError(f"num_recent must be positive, got {num_recent}")
 
     bsz = len(seq_pid_local)
-    if candidate_ids_nrst_base.shape != candidate_mask_nrst_base.shape:
-        raise ValueError("candidate_ids_nrst_base and candidate_mask_nrst_base must have the same shape")
-    if candidate_ids_nrst_base.ndim != 2 or candidate_ids_nrst_base.shape[0] != bsz:
-        raise ValueError("candidate_nrst base cache must be [B,L] and aligned with the dataset")
-
     pad_id = -1
     out_ids = torch.full((bsz, max_candidates), pad_id, dtype=torch.long)
     out_mask = torch.zeros((bsz, max_candidates), dtype=torch.bool)
 
     cell = 100.0
     include_self = True
-    extra_anchor_count = max(0, int(num_recent) - 1)
-    poi_neigh_ids = None
-    poi_neigh_mask = None
-    if extra_anchor_count > 0:
-        cache = getattr(build_candidates_from_recent_nearest, "_cache", None)
-        if cache is None:
-            cache = {}
-            setattr(build_candidates_from_recent_nearest, "_cache", cache)
+    cache = getattr(build_candidates_from_recent_nearest, "_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(build_candidates_from_recent_nearest, "_cache", cache)
 
-        poi_cpu = poi_pos_city.detach().cpu()
-        storage_id = poi_cpu.untyped_storage().data_ptr()
-        key = (storage_id, tuple(poi_cpu.shape), float(r), float(cell), int(max_candidates), bool(include_self))
-        if key in cache:
-            poi_neigh_ids, poi_neigh_mask = cache[key]
-        else:
-            poi_neigh_ids, poi_neigh_mask = build_poi_neighbor_table_grid(
-                poi_cpu,
-                r=r,
-                cell=cell,
-                max_nearest=max_candidates,
-                include_self=include_self,
-            )
-            cache[key] = (poi_neigh_ids, poi_neigh_mask)
-        v_size = int(poi_cpu.shape[0])
+    poi_cpu = poi_pos_city.detach().cpu()
+    storage_id = poi_cpu.untyped_storage().data_ptr()
+    key = (storage_id, tuple(poi_cpu.shape), float(r), float(cell), int(max_candidates), bool(include_self))
+    if key in cache:
+        poi_neigh_ids, poi_neigh_mask = cache[key]
     else:
-        v_size = int(poi_pos_city.shape[0])
+        poi_neigh_ids, poi_neigh_mask = build_poi_neighbor_table_grid(
+            poi_cpu,
+            r=r,
+            cell=cell,
+            max_nearest=max_candidates,
+            include_self=include_self,
+        )
+        cache[key] = (poi_neigh_ids, poi_neigh_mask)
 
+    v_size = int(poi_cpu.shape[0])
     for b in range(bsz):
         pid_seq = seq_pid_local[b].detach().cpu().long()
         mask_seq = seq_mask[b].detach().cpu().bool()
@@ -298,42 +232,27 @@ def build_candidates_from_recent_nearest(
             out_mask[b, 0] = True
             continue
 
+        anchor_pids = valid_pids[-min(num_recent, valid_pids.numel()) :].flip(0).tolist()
         seen = set()
         fill = 0
-
-        base_ids = candidate_ids_nrst_base[b].detach().cpu().long()
-        base_mask = candidate_mask_nrst_base[b].detach().cpu().bool()
-        for cand in base_ids[base_mask].tolist():
-            cand = int(cand)
-            if cand <= 0 or cand in seen:
+        for anchor_pid in anchor_pids:
+            anchor_pid = int(anchor_pid)
+            if anchor_pid < 0 or anchor_pid >= v_size:
                 continue
-            out_ids[b, fill] = cand
-            out_mask[b, fill] = True
-            seen.add(cand)
-            fill += 1
-            if fill >= max_candidates:
-                break
-
-        if fill < max_candidates and extra_anchor_count > 0:
-            anchor_pids = valid_pids[-min(num_recent, valid_pids.numel()) :].flip(0).tolist()[1:]
-            for anchor_pid in anchor_pids:
-                anchor_pid = int(anchor_pid)
-                if anchor_pid < 0 or anchor_pid >= v_size:
+            neigh_ids = poi_neigh_ids[anchor_pid]
+            neigh_mask = poi_neigh_mask[anchor_pid]
+            for cand in neigh_ids[neigh_mask].tolist():
+                cand = int(cand)
+                if cand <= 0 or cand in seen:
                     continue
-                neigh_ids = poi_neigh_ids[anchor_pid]
-                neigh_mask = poi_neigh_mask[anchor_pid]
-                for cand in neigh_ids[neigh_mask].tolist():
-                    cand = int(cand)
-                    if cand <= 0 or cand in seen:
-                        continue
-                    out_ids[b, fill] = cand
-                    out_mask[b, fill] = True
-                    seen.add(cand)
-                    fill += 1
-                    if fill >= max_candidates:
-                        break
+                out_ids[b, fill] = cand
+                out_mask[b, fill] = True
+                seen.add(cand)
+                fill += 1
                 if fill >= max_candidates:
                     break
+            if fill >= max_candidates:
+                break
 
         if fill == 0:
             out_ids[b, 0] = 0
@@ -355,6 +274,8 @@ def apply_zeroshot_candidates(
     zeroshot_cfg: dict,
     disable_neighbor_signal: bool = False,
 ) -> None:
+    candidate_policy = str(zeroshot_cfg.get("candidate_policy", "history_only"))
+
     candidate_ids_hist, candidate_mask_hist = build_candidates_from_history(
         dataset.seq_pid_local,
         dataset.seq_mask_cur,
@@ -362,31 +283,45 @@ def apply_zeroshot_candidates(
         max_candidates=dataset.T,
     )
 
-    candidate_ids_nrst_base, candidate_mask_nrst_base = load_candidate_nrst_cache(
-        cache_root=cache_root,
-        city=dataset.city,
-        split=dataset.split,
-        expected_batch=len(dataset.poi_gt),
-    )
+    if candidate_policy == "history_only":
+        candidate_ids = candidate_ids_hist
+        candidate_mask = candidate_mask_hist
+        groups = [candidate_ids[b][candidate_mask[b]].tolist() for b in range(candidate_ids.shape[0])]
+    elif candidate_policy == "history_plus_geo":
+        poi_coord = get_poi_coord(dataset)
+        candidate_ids_nrst, candidate_mask_nrst = build_candidates_from_nearest(
+            dataset.seq_pid_local,
+            poi_coord,
+            r=2000,
+            max_candidates=10000,
+        )
+        seq_mask_all = [mask_past.bool() | mask_cur.bool() for mask_past, mask_cur in zip(dataset.seq_mask_past, dataset.seq_mask_cur)]
+        candidate_ids_recent, candidate_mask_recent = build_candidates_from_recent_nearest(
+            dataset.seq_pid_local,
+            seq_mask_all,
+            poi_coord,
+            r=2000,
+            max_candidates=1000,
+            num_recent=3,
+        )
+        max_candidates_nrst = 300
+        candidate_ids_mid, candidate_mask_mid, _ = merge_candidates(
+            candidate_ids_hist,
+            candidate_mask_hist,
+            candidate_ids_nrst[:, :max_candidates_nrst],
+            candidate_mask_nrst[:, :max_candidates_nrst],
+            return_groups=False,
+        )
+        max_candidates_recent = 500
+        candidate_ids, candidate_mask, groups = merge_candidates(
+            candidate_ids_mid,
+            candidate_mask_mid,
+            candidate_ids_recent[:, :max_candidates_recent],
+            candidate_mask_recent[:, :max_candidates_recent],
+        )
+    else:
+        raise ValueError(f"unsupported zeroshot.candidate_policy: {candidate_policy}")
 
-    seq_mask_all = [mask_past.bool() | mask_cur.bool() for mask_past, mask_cur in zip(dataset.seq_mask_past, dataset.seq_mask_cur)]
-    candidate_ids_recent, candidate_mask_recent = build_candidates_from_recent_nearest(
-        seq_pid_local=dataset.seq_pid_local,
-        seq_mask=seq_mask_all,
-        candidate_ids_nrst_base=candidate_ids_nrst_base,
-        candidate_mask_nrst_base=candidate_mask_nrst_base,
-        poi_pos_city=get_poi_coord(dataset),
-        r=float(zeroshot_cfg.get("recent_r", 2000.0)),
-        max_candidates=int(zeroshot_cfg.get("max_recent_candidates", 600)),
-        num_recent=int(zeroshot_cfg.get("num_recent", 3)),
-    )
-
-    candidate_ids, candidate_mask, groups = merge_candidates(
-        candidate_ids_hist,
-        candidate_mask_hist,
-        candidate_ids_recent,
-        candidate_mask_recent,
-    )
     target_idx = build_targets_from_groups(dataset.poi_gt, groups)
 
     (
